@@ -2,7 +2,8 @@
 A Simple Game - Cat Obby
 ========================
 A cute cat jumps up a floating obstacle course to reach a mail envelope.
-Pick it up and a bouquet of flowers pops out!
+Pick it up and a bouquet of flowers drops out. Pick up the bouquet and it
+zooms into the screen with a love letter written underneath it!
 
 INSTALL:  pip install pygame
 RUN (desktop): python main.py
@@ -33,7 +34,7 @@ USE_JOYSTICK = True          # False -> show Left / Right arrow buttons instead
 
 # --- Physics (units: pixels and frames) ---
 GRAVITY = 0.6
-JUMP_SPEED = -13.0           # more negative = higher jump
+JUMP_SPEED = -9.0           # more negative = higher jump
 MOVE_SPEED = 4.5
 MAX_FALL_SPEED = 14.0
 COYOTE_FRAMES = 6            # ~0.1 s of "late jump" forgiveness
@@ -46,6 +47,36 @@ CAT_START = (175, 560)       # (center x, feet y) - left side, on the ground
 # --- Pick up ---
 PICKUP_DISTANCE = 70         # how close the cat must be to the envelope
 ENV_X = 710                  # envelope x position (on the goal platform)
+
+# --- Bouquet + letter ---
+BOUQUET_SCALE = 0.85         # size of the bouquet lying on the goal platform
+BOUQUET_PICKUP_DISTANCE = 90 # how close the cat must be to pick up the bouquet
+LETTER_ZOOM_SCALE = 2.6      # how big the bouquet zooms in the middle of the screen
+LETTER_FINAL_SCALE = 1.3     # size it settles at, above the letter
+TYPE_SPEED = 1.8             # letter characters revealed per frame (typewriter)
+
+# The letter. Each entry: (style, text). Styles: "head", "body", "sign"
+LETTER = [
+    ("head", "My love,"),
+    ("body", "Happy 2nd monthsary! Two months already, and somehow you still make "
+             "my whole day better just by showing up on my screen."),
+    ("body", "I won't pretend the distance is easy. I miss you more than I know how "
+             "to say, especially on the days when a call just isn't enough. And we're "
+             "not perfect. We argue, we misunderstand each other sometimes, and some "
+             "nights are harder than others. But what matters to me is that we always "
+             "find our way back to each other, and I'm grateful for that every time."),
+    ("body", "I choose you, today and every day, no matter how many miles are between "
+             "us. You're worth every bit of the effort."),
+    ("body", "I can't wait for the day I finally get to hold you in person. Until "
+             "then, I'm all yours."),
+    ("body", "Happy 2nd monthsary, my love."),
+    ("sign", "Your Loving Husband, Jax"),
+]
+LETTER_STYLES = {                      # style -> (font size, color)
+    "head": (42, (200, 70, 110)),
+    "body": (29, (90, 60, 80)),
+    "sign": (34, (200, 70, 110)),
+}
 
 # --- Crumbling platform ---
 CRUMBLE_DELAY = 35           # frames of shaking before it falls
@@ -144,6 +175,21 @@ def get_font(size):
     return _font_cache[size]
 
 
+def wrap_text(text, font, max_w):
+    """Split text into lines that fit in max_w pixels."""
+    lines, cur = [], ""
+    for word in text.split():
+        trial = word if not cur else cur + " " + word
+        if font.size(trial)[0] <= max_w:
+            cur = trial
+        else:
+            lines.append(cur)
+            cur = word
+    if cur:
+        lines.append(cur)
+    return lines
+
+
 def draw_text(surf, text, size, center, color=TEXT_COLOR, shadow=True, alpha=255):
     font = get_font(size)
     img = font.render(text, True, color)
@@ -191,6 +237,8 @@ def draw_icon(surf, name, center, size, color):
         ca, sa = math.cos(angle), math.sin(angle)
         rotated = [(cx + px * ca - py * sa, cy + px * sa + py * ca) for px, py in pts]
         pygame.draw.polygon(surf, color, rotated)
+    elif name == "flower":
+        draw_flower(surf, cx, cy, size * 1.5, color, (255, 200, 90))
     elif name == "mail":
         r = pygame.Rect(0, 0, size * 2, size * 1.45)
         r.center = (cx, cy)
@@ -738,8 +786,38 @@ class Game:
         self.title_t = 0
         self.jump_pid = None
         self.jump_request = False
+        self.build_letter()
         reset_game(self)
         self.state = "title"
+
+    # ---------------- the letter (layout is built once) ----------------
+    def build_letter(self):
+        self.card_rect = pygame.Rect(60, 215, 680, 365)
+        self.pad_x, self.pad_y = 28, 20
+        cw, ch = self.card_rect.size
+        self.view_w = cw - self.pad_x * 2
+        self.view_h = ch - self.pad_y * 2
+        self.text_surf = pygame.Surface((self.view_w, self.view_h), pygame.SRCALPHA)
+        self.dim_surf = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+        self.card_base = pygame.Surface((cw, ch), pygame.SRCALPHA)
+        pygame.draw.rect(self.card_base, (255, 248, 240), (0, 0, cw, ch), border_radius=28)
+        pygame.draw.rect(self.card_base, (255, 170, 195), (0, 0, cw, ch), width=6, border_radius=28)
+
+        # wrap every paragraph into lines: (text, font size, color, y, first char index)
+        self.letter_lines = []
+        y, start = 0, 0
+        for style, text in LETTER:
+            size, color = LETTER_STYLES[style]
+            font = get_font(size)
+            step = font.get_linesize() + 4
+            for line in wrap_text(text, font, self.view_w):
+                self.letter_lines.append((line, size, color, y, start))
+                y += step
+                start += len(line) + 1
+            y += 12                                   # gap between paragraphs
+        self.letter_h = y
+        self.letter_chars = start
+        self.max_scroll = max(0, self.letter_h - self.view_h)
 
     # ---------------- helpers ----------------
     def env_pos(self):
@@ -748,14 +826,28 @@ class Game:
     def near_envelope(self):
         return (not self.picked) and math.dist(self.cat.center, self.env_pos()) <= PICKUP_DISTANCE
 
+    def near_bouquet(self):
+        return (self.picked and self.bq_landed and not self.bq_taken and
+                math.dist(self.cat.center, (self.bq_x, self.bq_y + 20)) <= BOUQUET_PICKUP_DISTANCE)
+
     def pickup_active(self):
-        return self.state == "playing" and self.near_envelope()
+        return self.state == "playing" and (self.near_envelope() or self.near_bouquet())
 
     def pickup(self):
-        if self.pickup_active():
-            self.state = "reward"
+        if not self.pickup_active():
+            return
+        if not self.picked:
+            # 1) cat opens the envelope -> a bouquet is tossed out and drops
             self.picked = True
-            self.reward_t = 0
+            self.drop_t = 0
+            self.bq_x, self.bq_y = ENV_X, ENV_BASE_Y
+            self.bq_vx, self.bq_vy = -1.0, -7.0
+        else:
+            # 2) cat picks up the bouquet -> it zooms into the screen with the letter
+            self.bq_from = self.bouquet_world_pos()
+            self.bq_taken = True
+            self.state = "letter"
+            self.letter_t = 0
 
     def start_game(self):
         reset_game(self)
@@ -766,6 +858,13 @@ class Game:
         touch = self.joystick.value if USE_JOYSTICK else self.dpad.axis
         return clamp(kb + touch, -1.0, 1.0)
 
+    def scroll_by(self, amount):
+        self.scroll = clamp(self.scroll + amount, 0, self.max_scroll)
+        self.user_scrolled = True
+
+    def skip_typing(self):
+        self.shown = float(self.letter_chars)
+
     # ---------------- pointer input (mouse + touch) ----------------
     def pointer_down(self, pid, pos):
         if self.state == "title":
@@ -774,6 +873,9 @@ class Game:
             return
         if self.restart_btn.is_clicked(pos):
             reset_game(self)
+            return
+        if self.state == "letter":                    # drag the letter to scroll
+            self.drag_pid, self.drag_last, self.drag_moved = pid, pos[1], 0
             return
         if self.state != "playing":
             return
@@ -788,6 +890,14 @@ class Game:
             self.dpad.press(pid, pos)
 
     def pointer_move(self, pid, pos):
+        if self.state == "letter":
+            if pid == self.drag_pid:
+                dy = pos[1] - self.drag_last
+                self.drag_last = pos[1]
+                self.drag_moved += abs(dy)
+                if self.drag_moved > 8:
+                    self.scroll_by(-dy)
+            return
         if USE_JOYSTICK:
             self.joystick.move(pid, pos)
 
@@ -796,6 +906,10 @@ class Game:
         self.dpad.release(pid)
         if self.jump_pid == pid:
             self.jump_pid = None
+        if self.drag_pid == pid:
+            if self.state == "letter" and self.drag_moved <= 8:
+                self.skip_typing()                    # a plain tap shows the whole letter
+            self.drag_pid = None
 
     def handle_event(self, e):
         finger_down = getattr(pygame, "FINGERDOWN", None)
@@ -809,6 +923,9 @@ class Game:
             self.pointer_up("mouse")
         elif e.type == pygame.MOUSEMOTION and not is_touch_mouse:
             self.pointer_move("mouse", e.pos)
+        elif e.type == getattr(pygame, "MOUSEWHEEL", -1):
+            if self.state == "letter":
+                self.scroll_by(-e.y * 40)
         elif finger_down is not None and e.type == finger_down:
             self.pointer_down(("f", e.finger_id), (e.x * WIDTH, e.y * HEIGHT))
         elif finger_motion is not None and e.type == finger_motion:
@@ -827,6 +944,13 @@ class Game:
                     self.jump_request = True
                 elif e.key == pygame.K_e:
                     self.pickup()
+            elif self.state == "letter":
+                if e.key in (pygame.K_UP, pygame.K_w):
+                    self.scroll_by(-40)
+                elif e.key in (pygame.K_DOWN, pygame.K_s):
+                    self.scroll_by(40)
+                elif e.key in (pygame.K_SPACE, pygame.K_RETURN, pygame.K_KP_ENTER):
+                    self.skip_typing()
 
     # ---------------- update ----------------
     def update(self):
@@ -846,12 +970,46 @@ class Game:
         if self.state == "playing":
             self.hint_t += 1
             self.cat.update(self.platforms, self.input_axis(), self.jump_request)
-        else:  # reward: the cat hops happily
-            self.reward_t += 1
-            hop = self.reward_t > 45 and self.reward_t % 55 == 0
+            if self.picked:
+                self.update_bouquet()
+                self.update_effects()
+        else:  # letter: the cat hops happily in the background
+            self.letter_t += 1
+            hop = self.letter_t > 45 and self.letter_t % 55 == 0
             self.cat.update(self.platforms, 0, hop)
             self.update_effects()
+            self.update_letter()
         self.jump_request = False
+
+    def update_bouquet(self):
+        """The bouquet is tossed out of the envelope, falls, bounces once and lands."""
+        self.drop_t += 1
+        if self.bq_landed:
+            return
+        self.bq_vy += 0.5
+        self.bq_y += self.bq_vy
+        self.bq_x += self.bq_vx
+        if self.bq_vy > 0 and self.bq_y >= BQ_REST_Y:
+            self.bq_y = BQ_REST_Y
+            if self.bq_bounces < 1:
+                self.bq_vy *= -0.35
+                self.bq_vx *= 0.4
+                self.bq_bounces += 1
+            else:
+                self.bq_vy = self.bq_vx = 0.0
+                self.bq_landed = True
+
+    def update_letter(self):
+        """Typewriter reveal + auto-scroll (until the player scrolls by hand)."""
+        if self.letter_t > 110:
+            self.shown = min(float(self.letter_chars), self.shown + TYPE_SPEED)
+        if not self.user_scrolled and self.max_scroll > 0:
+            bottom = 0
+            for line, size, color, y, start in self.letter_lines:
+                if start < self.shown:
+                    bottom = y + get_font(size).get_linesize() + 4
+            want = clamp(bottom - self.view_h + 10, 0, self.max_scroll)
+            self.scroll += (want - self.scroll) * 0.12
 
     def update_effects(self):
         # falling petals
@@ -866,24 +1024,44 @@ class Game:
             p[1] += p[3]
             p[4] += p[5]
         self.petals = [p for p in self.petals if p[1] < HEIGHT + 20]
-        # sparkles around the bouquet
-        if self.reward_t > 20 and random.random() < 0.6:
-            bx, by = self.bouquet_pos()
-            a, d = random.uniform(0, 6.28), random.uniform(25, 75)
-            self.sparkles.append([bx + math.cos(a) * d, by + math.sin(a) * d - 10, 0, random.randint(30, 50),
-                                  random.uniform(3, 7)])
+        # sparkles around the bouquet (once it has landed, and during the letter)
+        if (self.bq_landed or self.state == "letter") and random.random() < 0.6:
+            bx, by, s = self.bouquet_draw_params()
+            k = max(1.0, s / BOUQUET_SCALE)
+            a, d = random.uniform(0, 6.28), random.uniform(25, 75) * k
+            self.sparkles.append([bx + math.cos(a) * d, by + 10 + math.sin(a) * d * 0.8, 0,
+                                  random.randint(30, 50), random.uniform(3, 7)])
         for s in self.sparkles:
             s[1] -= 0.4
             s[2] += 1
         self.sparkles = [s for s in self.sparkles if s[2] < s[3]]
 
-    def bouquet_scale(self):
-        return ease_out_back((self.reward_t - 20) / 45)
+    # ---------------- bouquet position / size ----------------
+    def bouquet_world_pos(self):
+        """Where the bouquet is drawn while lying around on the goal platform."""
+        bob = math.sin(self.t * 0.08) * 2 if self.bq_landed else 0
+        return (self.bq_x, self.bq_y + bob)
 
-    def bouquet_pos(self):
-        rise = 30 * ease_out_cubic((self.reward_t - 20) / 60)
-        bob = math.sin(self.t * 0.08) * 4 if self.reward_t > 80 else 0
-        return (ENV_X, ENV_BASE_Y - 20 - rise + bob)
+    def bouquet_draw_params(self):
+        """(x, y, scale) of the bouquet right now, for either phase."""
+        if self.state != "letter":
+            x, y = self.bouquet_world_pos()
+            return x, y, BOUQUET_SCALE * ease_out_back(self.drop_t / 18)
+        t = self.letter_t
+        a = clamp(t / 40, 0.0, 1.0)                   # zoom to the middle of the screen
+        b = clamp((t - 65) / 45, 0.0, 1.0)            # then settle above the letter
+        ea, eb = ease_out_cubic(a), b * b * (3 - 2 * b)
+        x0, y0 = self.bq_from
+        x = x0 + (WIDTH / 2 - x0) * ea
+        y = y0 + (HEIGHT / 2 - 10 - y0) * ea
+        s = BOUQUET_SCALE + (LETTER_ZOOM_SCALE - BOUQUET_SCALE) * ease_out_back(a)
+        fx, fy = WIDTH / 2, 115
+        x += (fx - x) * eb
+        y += (fy - y) * eb
+        s += (LETTER_FINAL_SCALE - s) * eb
+        if t > 115:
+            y += math.sin(self.t * 0.08) * 3
+        return x, y, s
 
     # ---------------- draw ----------------
     def draw_world(self, surf):
@@ -909,17 +1087,22 @@ class Game:
             pygame.draw.polygon(surf, (255, 110, 140), [(ex - 9, ay - 8), (ex + 9, ay - 8), (ex, ay + 4)])
             pygame.draw.polygon(surf, WHITE, [(ex - 9, ay - 8), (ex + 9, ay - 8), (ex, ay + 4)], 2)
         else:
-            draw_envelope(surf, ENV_X, ENV_BASE_Y, ease_out_cubic(self.reward_t / 25))
-            bx, by = self.bouquet_pos()
-            draw_bouquet(surf, bx, by, self.bouquet_scale())
+            # opened envelope flutters down and rests on the platform
+            ep = ease_out_cubic(self.drop_t / 40)
+            draw_envelope(surf, ENV_X + 40 * ep,
+                          ENV_BASE_Y + (GOAL_TOP - 20 - ENV_BASE_Y) * ep,
+                          ease_out_cubic(self.drop_t / 25))
+            if not self.bq_taken:
+                bx, by, bs = self.bouquet_draw_params()
+                draw_bouquet(surf, bx, by, bs)
 
         # cat
         c = self.cat
         walking = c.on_ground and abs(c.vx) > 0.1
         draw_cat(surf, c.x, c.y, c.facing, c.anim, walking, 1.0,
-                 airborne=not c.on_ground, happy=(self.state == "reward"))
+                 airborne=not c.on_ground, happy=self.picked)
 
-        # celebration effects
+    def draw_petals(self, surf):
         for x, y, vx, vy, rot, rs, color, size in self.petals:
             pts = []
             for k in range(8):
@@ -928,9 +1111,44 @@ class Game:
                 pts.append((x + px * math.cos(rot) - py * math.sin(rot),
                             y + px * math.sin(rot) + py * math.cos(rot)))
             pygame.draw.polygon(surf, color, pts)
+
+    def draw_sparkles(self, surf):
         for x, y, age, life, size in self.sparkles:
             k = 1 - age / life
             draw_star(surf, x, y, size * k, (255, 245, 150))
+
+    def draw_letter(self, surf):
+        """Dim the world, zoom the bouquet in, and show the letter underneath it."""
+        t = self.letter_t
+        self.dim_surf.fill((45, 25, 70, int(175 * ease_out_cubic(t / 25))))
+        surf.blit(self.dim_surf, (0, 0))
+        self.draw_petals(surf)
+
+        bx, by, bs = self.bouquet_draw_params()
+        draw_bouquet(surf, bx, by, bs)
+        self.draw_sparkles(surf)
+
+        ct = ease_out_cubic((t - 80) / 35)            # the letter card slides up
+        if ct <= 0:
+            return
+        cr = self.card_rect
+        card = self.card_base.copy()
+        self.text_surf.fill((0, 0, 0, 0))
+        for line, size, color, y, start in self.letter_lines:
+            n = int(clamp(self.shown - start, 0, len(line)))
+            ly = y - self.scroll
+            if n <= 0 or ly < -40 or ly > self.view_h:
+                continue
+            self.text_surf.blit(get_font(size).render(line[:n], True, color), (0, ly))
+        card.blit(self.text_surf, (self.pad_x, self.pad_y))
+        if self.max_scroll > 0:                       # little scroll bar
+            th = max(30, int(self.view_h * self.view_h / self.letter_h))
+            ty = self.pad_y + int((self.view_h - th) * (self.scroll / self.max_scroll))
+            pygame.draw.rect(card, (255, 190, 208), (cr.w - 16, ty, 6, th), border_radius=3)
+        surf.blit(card, (cr.x, cr.y + int((1 - ct) * (HEIGHT - cr.y))))
+        if t > 115:
+            draw_text(surf, "Scroll or drag to read   |   Restart to play again", 20,
+                      (WIDTH // 2, 592), color=(255, 235, 245), shadow=False)
 
     def draw_ui(self, surf):
         mouse = pygame.mouse.get_pos()
@@ -945,6 +1163,7 @@ class Game:
             jump_down = self.jump_pid is not None or pygame.key.get_pressed()[pygame.K_SPACE]
             self.jump_btn.draw(surf, self.jump_btn.is_hovered(mouse), pressed=jump_down)
 
+            self.pick_btn.icon = "flower" if self.picked else "mail"
             active = self.pickup_active()
             if active:
                 pulse = 1 + math.sin(self.t * 0.2) * 0.06
@@ -952,13 +1171,13 @@ class Game:
             else:
                 self.pick_btn.draw(surf, False, enabled=False)
 
-            if self.hint_t < 300:
+            if not self.picked and self.hint_t < 300:
                 alpha = 255 if self.hint_t < 240 else int(255 * (300 - self.hint_t) / 60)
                 draw_text(surf, "Jump up the platforms to reach the mail!", 26,
                           (WIDTH // 2, 82), alpha=alpha)
-        elif self.state == "reward":
-            draw_text(surf, "You got flowers!", 46, (WIDTH // 2, 86), color=(215, 60, 110))
-            draw_text(surf, "Press Restart to play again", 22, (WIDTH // 2, 126))
+            elif self.picked and self.bq_landed:
+                draw_text(surf, "Flowers for you! Pick them up", 36, (WIDTH // 2, 86),
+                          color=(215, 60, 110))
 
     def draw_title_screen(self, surf):
         dim = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
@@ -987,8 +1206,16 @@ class Game:
         self.draw_world(surf)
         if self.state == "title":
             self.draw_title_screen(surf)
+        elif self.state == "letter":
+            self.draw_letter(surf)
+            self.restart_btn.draw(surf, self.restart_btn.is_hovered(pygame.mouse.get_pos()))
         else:
+            self.draw_petals(surf)
+            self.draw_sparkles(surf)
             self.draw_ui(surf)
+
+
+BQ_REST_Y = GOAL_TOP - 66 * BOUQUET_SCALE     # bouquet center y when lying on the goal platform
 
 
 def reset_game(g):
@@ -1000,8 +1227,19 @@ def reset_game(g):
     g.dpad.release()
     g.jump_pid = None
     g.jump_request = False
-    g.picked = False
-    g.reward_t = 0
+    g.picked = False                 # envelope opened?
+    g.drop_t = 0                     # frames since the envelope was opened
+    g.bq_x, g.bq_y = ENV_X, ENV_BASE_Y
+    g.bq_vx = g.bq_vy = 0.0
+    g.bq_landed = False
+    g.bq_bounces = 0
+    g.bq_taken = False               # bouquet picked up?
+    g.bq_from = (ENV_X, BQ_REST_Y)
+    g.letter_t = 0
+    g.shown = 0.0                    # letter characters revealed so far
+    g.scroll = 0.0
+    g.user_scrolled = False
+    g.drag_pid, g.drag_last, g.drag_moved = None, 0, 0
     g.hint_t = 0
     g.petals.clear()
     g.sparkles.clear()
