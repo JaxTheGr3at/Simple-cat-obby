@@ -57,7 +57,7 @@ TYPE_SPEED = 1.8             # letter characters revealed per frame (typewriter)
 
 # The letter. Each entry: (style, text). Styles: "head", "body", "sign"
 LETTER = [
-    ("head", "My love,"),
+    ("head", "My Lovely Wife Emi, "),
     ("body", "Happy 2nd monthsary! Two months already, and somehow you still make "
              "my whole day better just by showing up on my screen."),
     ("body", "I won't pretend the distance is easy. I miss you more than I know how "
