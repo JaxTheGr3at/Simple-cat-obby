@@ -838,16 +838,16 @@ class Game:
     def __init__(self):
         self.platforms = [make_platform(*self.shifted(d)) for d in LEVEL]
         self.cat = Cat()
-        self.joystick = Joystick((115, HEIGHT - 95))
+        self.joystick = Joystick((180, HEIGHT - 115), base_radius=88, knob_radius=40)
         self.dpad = DPad()
 
         # controls hug the left / right edges of the screen, whatever its width
         self.restart_btn = Button((WIDTH // 2 - 60, 10, 120, 42), "Restart", BTN_PINK,
                                   radius=14, font_size=24)
-        self.jump_btn = Button((WIDTH - 125, HEIGHT - 120, 95, 95), icon="up",
-                               color=BTN_BLUE, radius=47)
-        self.pick_btn = Button((WIDTH - 160, HEIGHT - 205, 130, 64), "Pick Up", BTN_ORANGE,
-                               icon="mail", radius=18, font_size=24)
+        self.jump_btn = Button((WIDTH - 200, HEIGHT - 165, 128, 128), icon="up",
+                               color=BTN_BLUE, radius=64)
+        self.pick_btn = Button((WIDTH - 290, HEIGHT - 275, 218, 86), "Pick Up", BTN_ORANGE,
+                               icon="mail", radius=24, font_size=34)
         # Title panel (centered) and its Start button
         self.panel_rect = pygame.Rect(0, 0, 480, 340)
         self.panel_rect.center = (WIDTH // 2, HEIGHT // 2)
