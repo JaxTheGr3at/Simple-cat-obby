@@ -34,7 +34,7 @@ USE_JOYSTICK = True          # False -> show Left / Right arrow buttons instead
 
 # --- Physics (units: pixels and frames) ---
 GRAVITY = 0.6
-JUMP_SPEED = -10.0           # more negative = higher jump
+JUMP_SPEED = -11.0           # more negative = higher jump
 MOVE_SPEED = 4.5
 MAX_FALL_SPEED = 14.0
 COYOTE_FRAMES = 6            # ~0.1 s of "late jump" forgiveness
