@@ -26,7 +26,10 @@ import pygame
 # =====================================================================
 # SETTINGS  (edit these to tweak the game)
 # =====================================================================
-WIDTH, HEIGHT = 800, 600
+BASE_W, HEIGHT = 800, 600     # the level is designed for 800 x 600 ...
+WIDTH = BASE_W                # ... but WIDTH grows to match the screen's shape
+MAX_W = 1400                  # widest view (about 21:9 phones)
+OX = 0                        # how far the level is shifted to stay centered
 FPS = 60
 TITLE = "A Simple Game"
 
@@ -43,10 +46,12 @@ JUMP_BUFFER_FRAMES = 6       # remembers a jump press for a few frames
 # --- Cat ---
 CAT_W, CAT_H = 30, 32        # hitbox size
 CAT_START = (175, 560)       # (center x, feet y) - left side, on the ground
+_CAT_START0 = CAT_START
 
 # --- Pick up ---
 PICKUP_DISTANCE = 70         # how close the cat must be to the envelope
 ENV_X = 710                  # envelope x position (on the goal platform)
+_ENV_X0 = ENV_X               # (originals, setup_layout() shifts ENV_X / CAT_START)
 
 # --- Bouquet + letter ---
 BOUQUET_SCALE = 0.85         # size of the bouquet lying on the goal platform
@@ -163,6 +168,74 @@ def ease_out_back(t):
 def ease_out_cubic(t):
     t = clamp(t, 0.0, 1.0)
     return 1 - (1 - t) ** 3
+
+
+def setup_layout(width):
+    """Set the view width. The level stays centered; sky and ground fill the sides."""
+    global WIDTH, OX, ENV_X, CAT_START
+    WIDTH = int(clamp(width, BASE_W, MAX_W))
+    OX = (WIDTH - BASE_W) // 2
+    ENV_X = _ENV_X0 + OX
+    CAT_START = (_CAT_START0[0] + OX, _CAT_START0[1])
+
+
+def screen_width_for_window():
+    """Pick a view width that matches the browser window / phone screen shape."""
+    try:
+        import platform                      # in pygbag this is the browser
+        win = platform.window
+        aspect = float(win.innerWidth) / max(1.0, float(win.innerHeight))
+    except Exception:
+        return WIDTH                         # desktop: keep the current size
+    return int(clamp(round(HEIGHT * aspect / 2) * 2, BASE_W, MAX_W))
+
+
+
+BROWSER_JS = r"""
+(function () {
+  if (window.__catFit) return; window.__catFit = true;
+  var m = document.querySelector('meta[name=viewport]');
+  if (!m) { m = document.createElement('meta'); m.name = 'viewport'; document.head.appendChild(m); }
+  m.content = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover';
+  var st = document.createElement('style');
+  st.textContent =
+    'html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;' +
+    'overflow:hidden!important;background:#96d2fa!important;overscroll-behavior:none;touch-action:none;' +
+    '-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}' +
+    'canvas#canvas,body>canvas{position:fixed!important;left:0!important;top:0!important;right:0!important;' +
+    'bottom:0!important;width:100vw!important;height:100vh!important;height:100dvh!important;' +
+    'margin:0!important;padding:0!important;border:0!important;transform:none!important;' +
+    'object-fit:contain;touch-action:none}' +
+    '#rotate-hint{display:none;position:fixed;inset:0;z-index:2147483647;align-items:center;' +
+    'justify-content:center;flex-direction:column;gap:14px;background:#96d2fa;color:#5a3c50;' +
+    'text-align:center;font:700 22px/1.3 system-ui,sans-serif}' +
+    '@media (orientation:portrait) and (pointer:coarse){#rotate-hint{display:flex}}';
+  document.head.appendChild(st);
+  var d = document.createElement('div');
+  d.id = 'rotate-hint';
+  d.innerHTML = '<div style="font-size:64px">&#128241;</div>Please turn your phone sideways';
+  document.body.appendChild(d);
+  if (!(window.matchMedia && matchMedia('(pointer:coarse)').matches)) return;
+  function lock() { try { screen.orientation.lock('landscape').catch(function () {}); } catch (e) {} }
+  function fs() {
+    var el = document.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (document.fullscreenElement) { lock(); return; }
+    if (!req) return;
+    try { var p = req.call(el, {navigationUI: 'hide'}); if (p && p.then) p.then(lock).catch(function () {}); } catch (e) {}
+  }
+  ['touchend', 'pointerup', 'click'].forEach(function (ev) { window.addEventListener(ev, fs, true); });
+  document.addEventListener('touchmove', function (e) { e.preventDefault(); }, {passive: false});
+})();
+"""
+
+
+def setup_browser():
+    """In the browser: fill the screen, go fullscreen + landscape on first tap."""
+    try:
+        import platform
+        platform.window.eval(BROWSER_JS)
+    except Exception:
+        pass                                  # desktop: nothing to do
 
 
 _font_cache = {}
@@ -763,15 +836,18 @@ def draw_cloud(surf, x, y, s):
 
 class Game:
     def __init__(self):
-        self.platforms = [make_platform(*d) for d in LEVEL]
+        self.platforms = [make_platform(*self.shifted(d)) for d in LEVEL]
         self.cat = Cat()
-        self.joystick = Joystick((90, 505))
+        self.joystick = Joystick((115, HEIGHT - 95))
         self.dpad = DPad()
 
-        self.restart_btn = Button((340, 10, 120, 42), "Restart", BTN_PINK, radius=14, font_size=24)
-        self.jump_btn = Button((695, 495, 90, 90), icon="up", color=BTN_BLUE, radius=45)
-        self.pick_btn = Button((655, 405, 130, 64), "Pick Up", BTN_ORANGE, icon="mail",
-                               radius=18, font_size=24)
+        # controls hug the left / right edges of the screen, whatever its width
+        self.restart_btn = Button((WIDTH // 2 - 60, 10, 120, 42), "Restart", BTN_PINK,
+                                  radius=14, font_size=24)
+        self.jump_btn = Button((WIDTH - 125, HEIGHT - 120, 95, 95), icon="up",
+                               color=BTN_BLUE, radius=47)
+        self.pick_btn = Button((WIDTH - 160, HEIGHT - 205, 130, 64), "Pick Up", BTN_ORANGE,
+                               icon="mail", radius=18, font_size=24)
         # Title panel (centered) and its Start button
         self.panel_rect = pygame.Rect(0, 0, 480, 340)
         self.panel_rect.center = (WIDTH // 2, HEIGHT // 2)
@@ -779,8 +855,10 @@ class Game:
                                 "Start", BTN_PINK, radius=20, font_size=32)
 
         self.bg = make_gradient()
-        self.clouds = [[90, 120, 1.1, 0.10], [430, 70, 0.8, 0.07], [620, 250, 1.0, 0.12],
-                       [250, 400, 0.9, 0.08], [720, 360, 0.7, 0.09]]
+        k = WIDTH / BASE_W
+        self.clouds = [[90 * k, 120, 1.1, 0.10], [430 * k, 70, 0.8, 0.07], [620 * k, 250, 1.0, 0.12],
+                       [250 * k, 400, 0.9, 0.08], [720 * k, 360, 0.7, 0.09],
+                       [1000 * k, 190, 0.9, 0.08]]
         self.petals, self.sparkles = [], []
         self.t = 0
         self.title_t = 0
@@ -790,9 +868,19 @@ class Game:
         reset_game(self)
         self.state = "title"
 
+    @staticmethod
+    def shifted(d):
+        """Move one LEVEL entry sideways so the course sits in the middle of the view."""
+        x, y, w, h, kind, extra = d
+        if kind == "ground":                       # ground reaches the left screen edge
+            return (0, y, w + OX, h, kind, extra)
+        if kind == "moving":
+            extra = (extra[0] + OX, extra[1] + OX, extra[2])
+        return (x + OX, y, w, h, kind, extra)
+
     # ---------------- the letter (layout is built once) ----------------
     def build_letter(self):
-        self.card_rect = pygame.Rect(60, 215, 680, 365)
+        self.card_rect = pygame.Rect((WIDTH - 680) // 2, 215, 680, 365)
         self.pad_x, self.pad_y = 28, 20
         cw, ch = self.card_rect.size
         self.view_w = cw - self.pad_x * 2
@@ -1249,10 +1337,13 @@ def reset_game(g):
 async def main():
     pygame.init()
     pygame.display.set_caption(TITLE)
+    setup_browser()
+    setup_layout(screen_width_for_window())
     screen = pygame.display.set_mode((WIDTH, HEIGHT))
     clock = pygame.time.Clock()
     check_level()
     game = Game()
+    frame = 0
 
     while True:
         for event in pygame.event.get():
@@ -1260,6 +1351,21 @@ async def main():
         game.update()
         game.draw(screen)
         pygame.display.flip()
+
+        # Phone rotated / browser went fullscreen? Re-fit the view, but only at a
+        # calm moment (title screen or right after Restart) so progress isn't lost.
+        frame += 1
+        calm = game.state == "title" or (game.state == "playing" and game.hint_t < 60)
+        if frame % 10 == 0 and calm:
+            new_w = screen_width_for_window()
+            if abs(new_w - WIDTH) >= 40:
+                was_title = game.state == "title"
+                setup_layout(new_w)
+                screen = pygame.display.set_mode((WIDTH, HEIGHT))
+                game = Game()
+                if not was_title:
+                    game.state = "playing"
+
         await asyncio.sleep(0)      # REQUIRED for the browser: lets the page breathe
         clock.tick(FPS)
 
