@@ -209,15 +209,24 @@ BROWSER_JS = r"""
     '#rotate-hint{display:none;position:fixed;inset:0;z-index:2147483647;align-items:center;' +
     'justify-content:center;flex-direction:column;gap:14px;background:#96d2fa;color:#5a3c50;' +
     'text-align:center;font:700 22px/1.3 system-ui,sans-serif}' +
-    '@media (orientation:portrait) and (pointer:coarse){#rotate-hint{display:flex}}';
+    '@media (orientation:portrait) and (pointer:coarse){#rotate-hint{display:flex}}' +
+    'html.cat-exited #rotate-hint{display:none!important}';
   document.head.appendChild(st);
   var d = document.createElement('div');
   d.id = 'rotate-hint';
   d.innerHTML = '<div style="font-size:64px">&#128241;</div>Please turn your phone sideways';
   document.body.appendChild(d);
+  window.catExit = function () {
+    window.catExited = true;
+    document.documentElement.classList.add('cat-exited');
+    try { screen.orientation.unlock(); } catch (e) {}
+    try { if (document.fullscreenElement) document.exitFullscreen(); } catch (e) {}
+    try { if (document.webkitFullscreenElement) document.webkitExitFullscreen(); } catch (e) {}
+  };
   if (!(window.matchMedia && matchMedia('(pointer:coarse)').matches)) return;
   function lock() { try { screen.orientation.lock('landscape').catch(function () {}); } catch (e) {} }
   function fs() {
+    if (window.catExited) return;
     var el = document.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
     if (document.fullscreenElement) { lock(); return; }
     if (!req) return;
@@ -229,13 +238,27 @@ BROWSER_JS = r"""
 """
 
 
+TOUCH = False                                 # True on phones / tablets (shows the Back button)
+
+
 def setup_browser():
     """In the browser: fill the screen, go fullscreen + landscape on first tap."""
+    global TOUCH
     try:
         import platform
         platform.window.eval(BROWSER_JS)
+        TOUCH = bool(platform.window.matchMedia("(pointer:coarse)").matches)
     except Exception:
         pass                                  # desktop: nothing to do
+
+
+def exit_landscape():
+    """Back button: leave fullscreen, unlock rotation, hide the 'turn sideways' screen."""
+    try:
+        import platform
+        platform.window.catExit()
+    except Exception:
+        pass
 
 
 _font_cache = {}
@@ -844,6 +867,7 @@ class Game:
         # controls hug the left / right edges of the screen, whatever its width
         self.restart_btn = Button((WIDTH // 2 - 60, 10, 120, 42), "Restart", BTN_PINK,
                                   radius=14, font_size=24)
+        self.back_btn = Button((36, 12, 130, 50), "Back", BTN_BLUE, radius=16, font_size=28)
         self.jump_btn = Button((WIDTH - 200, HEIGHT - 165, 128, 128), icon="up",
                                color=BTN_BLUE, radius=64)
         self.pick_btn = Button((WIDTH - 290, HEIGHT - 275, 218, 86), "Pick Up", BTN_ORANGE,
@@ -955,6 +979,9 @@ class Game:
 
     # ---------------- pointer input (mouse + touch) ----------------
     def pointer_down(self, pid, pos):
+        if TOUCH and self.back_btn.is_clicked(pos):      # leave fullscreen / landscape
+            exit_landscape()
+            return
         if self.state == "title":
             if self.title_t > 25 and self.start_btn.is_clicked(pos):
                 self.start_game()
@@ -1301,6 +1328,8 @@ class Game:
             self.draw_petals(surf)
             self.draw_sparkles(surf)
             self.draw_ui(surf)
+        if TOUCH:
+            self.back_btn.draw(surf)
 
 
 BQ_REST_Y = GOAL_TOP - 66 * BOUQUET_SCALE     # bouquet center y when lying on the goal platform
