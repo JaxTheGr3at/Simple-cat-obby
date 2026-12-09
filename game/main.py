@@ -11,7 +11,8 @@ WEB BUILD:    pygbag web   (see README)
 
 CONTROLS
   Mouse / touch : on-screen joystick (bottom-left), Jump (bottom-right),
-                  Pick Up (right side, active near the envelope), Restart (top)
+                  Pick Up (right side, active near the envelope), Restart (top),
+                  Exit / Landscape (top-left, web version: leave or re-enter landscape)
   Keyboard      : A/D or Left/Right = walk,  Space/W/Up = jump,
                   E = pick up,  R = restart,  Enter/Space = start,  Esc = quit
 """
@@ -216,12 +217,40 @@ BROWSER_JS = r"""
   d.id = 'rotate-hint';
   d.innerHTML = '<div style="font-size:64px">&#128241;</div>Please turn your phone sideways';
   document.body.appendChild(d);
-  window.catExit = function () {
+  window.catExited = false;
+  function fit() {
+    var c = document.querySelector('canvas#canvas') || document.querySelector('body>canvas');
+    if (!c || !c.width || !c.height) return;
+    var k = Math.min(window.innerWidth / c.width, window.innerHeight / c.height);
+    var set = function (n, v) { c.style.setProperty(n, v, 'important'); };
+    set('width', Math.floor(c.width * k) + 'px'); set('height', Math.floor(c.height * k) + 'px');
+    set('left', '50%'); set('top', '50%'); set('right', 'auto'); set('bottom', 'auto');
+    set('transform', 'translate(-50%,-50%)');
+  }
+  window.catFit = fit;
+  setInterval(fit, 400);
+  window.addEventListener('resize', fit);
+  window.addEventListener('orientationchange', fit);
+  window.catExit = function () {          // EXIT button: back to normal portrait
     window.catExited = true;
     document.documentElement.classList.add('cat-exited');
     try { screen.orientation.unlock(); } catch (e) {}
     try { if (document.fullscreenElement) document.exitFullscreen(); } catch (e) {}
     try { if (document.webkitFullscreenElement) document.webkitExitFullscreen(); } catch (e) {}
+    fit();
+  };
+  window.catEnter = function () {         // LANDSCAPE button: fullscreen + landscape again
+    window.catExited = false;
+    document.documentElement.classList.remove('cat-exited');
+    var el = document.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
+    var lk = function () { try { screen.orientation.lock('landscape').catch(function () {}); } catch (e) {} };
+    try {
+      if (req && !document.fullscreenElement) {
+        var p = req.call(el, {navigationUI: 'hide'});
+        if (p && p.then) p.then(lk).catch(function () {});
+      } else { lk(); }
+    } catch (e) {}
+    fit();
   };
   if (!(window.matchMedia && matchMedia('(pointer:coarse)').matches)) return;
   function lock() { try { screen.orientation.lock('landscape').catch(function () {}); } catch (e) {} }
@@ -238,25 +267,47 @@ BROWSER_JS = r"""
 """
 
 
-TOUCH = False                                 # True on phones / tablets (shows the Back button)
+TOUCH = False                                 # True on phones / tablets
+BROWSER = False                               # True when running in the browser (shows the mode button)
+LANDSCAPE = True                              # True = landscape mode, False = normal portrait
 
 
 def setup_browser():
     """In the browser: fill the screen, go fullscreen + landscape on first tap."""
-    global TOUCH
+    global TOUCH, BROWSER
     try:
         import platform
         platform.window.eval(BROWSER_JS)
         TOUCH = bool(platform.window.matchMedia("(pointer:coarse)").matches)
+        BROWSER = True
     except Exception:
         pass                                  # desktop: nothing to do
 
 
-def exit_landscape():
-    """Back button: leave fullscreen, unlock rotation, hide the 'turn sideways' screen."""
+def sync_mode():
+    """Read the real mode from the page (it can change if the player leaves fullscreen)."""
+    global LANDSCAPE
+    if not BROWSER:
+        return
     try:
         import platform
-        platform.window.catExit()
+        LANDSCAPE = not bool(platform.window.catExited)
+    except Exception:
+        pass
+
+
+def toggle_landscape():
+    """Top-left button: 'Exit' leaves landscape (normal portrait), 'Landscape' goes back."""
+    global LANDSCAPE
+    if not BROWSER:
+        return
+    try:
+        import platform
+        if LANDSCAPE:
+            platform.window.catExit()
+        else:
+            platform.window.catEnter()
+        LANDSCAPE = not LANDSCAPE
     except Exception:
         pass
 
@@ -867,7 +918,7 @@ class Game:
         # controls hug the left / right edges of the screen, whatever its width
         self.restart_btn = Button((WIDTH // 2 - 60, 10, 120, 42), "Restart", BTN_PINK,
                                   radius=14, font_size=24)
-        self.back_btn = Button((36, 12, 130, 50), "Back", BTN_BLUE, radius=16, font_size=28)
+        self.mode_btn = Button((36, 12, 170, 50), "Exit", BTN_BLUE, radius=16, font_size=28)
         self.jump_btn = Button((WIDTH - 200, HEIGHT - 165, 128, 128), icon="up",
                                color=BTN_BLUE, radius=64)
         self.pick_btn = Button((WIDTH - 290, HEIGHT - 275, 218, 86), "Pick Up", BTN_ORANGE,
@@ -979,8 +1030,8 @@ class Game:
 
     # ---------------- pointer input (mouse + touch) ----------------
     def pointer_down(self, pid, pos):
-        if TOUCH and self.back_btn.is_clicked(pos):      # leave fullscreen / landscape
-            exit_landscape()
+        if BROWSER and self.mode_btn.is_clicked(pos):    # Exit <-> Landscape
+            toggle_landscape()
             return
         if self.state == "title":
             if self.title_t > 25 and self.start_btn.is_clicked(pos):
@@ -1328,8 +1379,9 @@ class Game:
             self.draw_petals(surf)
             self.draw_sparkles(surf)
             self.draw_ui(surf)
-        if TOUCH:
-            self.back_btn.draw(surf)
+        if BROWSER:                                      # top-left: Exit / Landscape
+            self.mode_btn.text = "Exit" if LANDSCAPE else "Landscape"
+            self.mode_btn.draw(surf, self.mode_btn.is_hovered(pygame.mouse.get_pos()))
 
 
 BQ_REST_Y = GOAL_TOP - 66 * BOUQUET_SCALE     # bouquet center y when lying on the goal platform
@@ -1384,6 +1436,8 @@ async def main():
         # Phone rotated / browser went fullscreen? Re-fit the view, but only at a
         # calm moment (title screen or right after Restart) so progress isn't lost.
         frame += 1
+        if frame % 15 == 0:
+            sync_mode()
         calm = game.state == "title" or (game.state == "playing" and game.hint_t < 60)
         if frame % 10 == 0 and calm:
             new_w = screen_width_for_window()
